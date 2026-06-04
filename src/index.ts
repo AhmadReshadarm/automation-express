@@ -1,19 +1,28 @@
+import dotenv from "dotenv";
+dotenv.config();
+
 import express from "express";
 import cors from "cors";
-import dotenv from "dotenv";
 import configRoutes from "./routes/config";
 import uploadRoutes from "./routes/upload";
-import processRoutes from "./routes/process";
-
-dotenv.config();
+import previewRoutes from "./routes/preview";
+import confirmRoutes from "./routes/confirm";
+import regenRoutes from "./routes/regen";
+import { getValidAccessToken } from "./services/authService";
 
 const app = express();
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: "50mb" })); // ← increased limit
 
 app.use("/api/config", configRoutes);
 app.use("/api/upload", uploadRoutes);
-app.use("/api/process", processRoutes);
+app.use("/api/preview", previewRoutes);
+app.use("/api/confirm", confirmRoutes);
+app.use("/api/regen", regenRoutes);
+
+getValidAccessToken().catch((err) => {
+  console.error("Initial auth failed:", err.message);
+});
 
 const PORT = process.env.PORT || 4000;
 app.listen(PORT, () => {

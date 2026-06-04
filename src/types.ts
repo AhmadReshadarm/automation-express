@@ -55,3 +55,8 @@ export interface ProductPayload {
     images: string;
   }[];
 }
+
+export interface ImageMapping {
+  originalName: string;
+  storedName: string;
+}

@@ -1,6 +1,5 @@
 import axios from "axios";
 
-// ---------- Prompt Builder ----------
 function buildFullPrompt(
   weight: string,
   dimensions: string,
@@ -17,30 +16,27 @@ function buildFullPrompt(
   const tagsList = tagOptions.map((t) => `${t.id}:${t.name}`).join("\n");
   const colorsList = colorOptions.map((c) => `${c.id}:${c.name}`).join("\n");
 
-  const articleStr =
-    articles.length > 1 ? `(${articles.join(" | ")})` : `(${articles[0]})`;
+  const shownArticles = articles.slice(0, 5);
+  const articleEnding = shownArticles.join(" | ");
 
-  let prompt = `Ты – профессиональный копирайтер и менеджер товаров для оптового сайта на русском языке.
-Тебе дана информация о товаре: вес, размеры, описание с фото, артикулы.
-Ты должен:
+  let prompt = `Ты – профессиональный копирайтер для оптового сайта на русском языке.
+Составь для товара полноценное описание.
 
-1. Выбрать наиболее подходящую КАТЕГОРИЮ из списка ниже (верни ТОЛЬКО числовой id).
-2. Выбрать один или несколько ТЕГОВ (верни массив их id), которые точно соответствуют товару.
-3. Для каждого варианта товара (вариантов: ${variantCount}) выбрать ЦВЕТ из списка (верни массив цветов в порядке вариантов, каждый элемент – id цвета).
-4. Составить:
-   - title (заголовок) – обязательно заканчивается на артикулы ${articleStr}
-   - description (описание)
-   - meta description (короткое описание для HTML)
-   - SEO keywords в формате (keyword1, keyword2, ...)
+- title (заголовок) – **обязательно заканчивается на "(${articleEnding})"**, максимум 150 символов.
+- description (описание) – подробное, минимум 2-3 предложения. Опиши товар, его назначение, материал, преимущества, для каких покупателей подходит.
+- meta description (короткое описание для HTML) – до 160 символов.
+- SEO keywords в формате (keyword1, keyword2, ...)
 
-Всё на русском, для оптовых покупателей.
+Также выбери:
+- categoryId – наиболее подходящую категорию из списка ниже (ТОЛЬКО числовой id, существующий в списке).
+- tagIds – **только один** id тега, который точно соответствует товару. Если ни один тег не подходит, выбери id=1 ("-").
+- colors – массив id цветов для каждого варианта (всего ${variantCount}), выбирай из списка. Если цвет не ясен, используй id=1 ("-").
 
-Информация о товаре:
-- Вес: ${weight} г.
-- Размеры (габариты): ${dimensions}.`;
+**Точные характеристики товара:** вес = ${weight} г, размеры = ${dimensions}.  
+Вес и размеры – самые надёжные данные. Они должны быть решающими при выборе категории и тегов.`;
 
   if (visualDescription) {
-    prompt += `\n- Анализ фото: ${visualDescription}`;
+    prompt += `\n\nВизуальное описание (получено автоматически; может содержать ошибки, используй его **только как вспомогательную подсказку**): ${visualDescription}`;
   }
 
   prompt += `
@@ -54,11 +50,11 @@ ${tagsList}
 Доступные цвета (id:имя):
 ${colorsList}
 
-Ответ верни ТОЛЬКО в JSON формате (без Markdown), ровно такой структуры:
+Ответь СТРОГО в JSON (без Markdown):
 {
   "categoryId": число,
-  "tagIds": [число, ...],
-  "colors": [число, ...],   // длина массива = ${variantCount}
+  "tagIds": [число],
+  "colors": [число, ...],
   "title": "...",
   "description": "...",
   "metaDescription": "...",
@@ -68,7 +64,6 @@ ${colorsList}
   return prompt;
 }
 
-// ---------- LLM Call ----------
 export async function generateFullProduct(
   weight: string,
   dimensions: string,
@@ -89,8 +84,14 @@ export async function generateFullProduct(
 }> {
   const provider = process.env.AI_PROVIDER || "local";
 
+  // Log vision caption for debugging
+  if (visualDescription) {
+    console.log("Vision caption used:", visualDescription);
+  }
+
+  let result;
   if (provider === "gemini") {
-    return callGeminiFull(
+    result = await callGeminiFull(
       weight,
       dimensions,
       categoryOptions,
@@ -101,7 +102,7 @@ export async function generateFullProduct(
       visualDescription,
     );
   } else {
-    return callOllamaFull(
+    result = await callOllamaFull(
       weight,
       dimensions,
       categoryOptions,
@@ -112,9 +113,27 @@ export async function generateFullProduct(
       visualDescription,
     );
   }
+
+  // Validate category
+  const validCategoryIds = categoryOptions.map((c) => c.id);
+  if (!validCategoryIds.includes(result.categoryId)) {
+    console.warn(
+      `AI returned invalid category id ${result.categoryId}, falling back to first category`,
+    );
+    result.categoryId = categoryOptions[0].id;
+  }
+
+  // Force single tag
+  if (!Array.isArray(result.tagIds) || result.tagIds.length === 0) {
+    result.tagIds = [1];
+  } else {
+    result.tagIds = [result.tagIds[0]];
+  }
+
+  result.title = result.title.substring(0, 255);
+  return result;
 }
 
-// ---------- Gemini Implementation ----------
 async function callGeminiFull(
   weight: string,
   dimensions: string,
@@ -140,7 +159,7 @@ async function callGeminiFull(
 
   const { data } = await axios.post(url, {
     contents: [{ parts: [{ text: prompt }] }],
-    generationConfig: { temperature: 0.6 },
+    generationConfig: { temperature: 0.7 },
   });
 
   const text = data.candidates[0].content.parts[0].text;
@@ -148,7 +167,6 @@ async function callGeminiFull(
   return JSON.parse(jsonStr);
 }
 
-// ---------- Ollama Implementation ----------
 async function callOllamaFull(
   weight: string,
   dimensions: string,
@@ -177,9 +195,7 @@ async function callOllamaFull(
     prompt,
     stream: false,
     format: "json",
-    options: {
-      temperature: 0.6,
-    },
+    options: { temperature: 0.7 },
   });
 
   return JSON.parse(data.response);
